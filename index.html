@@ -203,6 +203,10 @@ pre.sql .cm { color: var(--code-cm); }
             <select id="outType"></select>
           </div>
         </div>
+        <div id="cteRow" hidden style="margin-top:10px">
+          <label class="chip" for="cteMode"><input type="checkbox" id="cteMode"> Use inside a CTE</label>
+          <p class="stats" style="margin:6px 0 0">Drops the trailing semicolon and the joins the query doesn't need. Shown when the input and output ID are the same.</p>
+        </div>
       </section>
     </div>
 
@@ -310,7 +314,7 @@ pre.sql .cm { color: var(--code-cm); }
   const state = {
     sources: [], ids: [], raw: 0, blanks: 0,
     example: true,
-    inType: "uni", outType: "uni",
+    inType: "uni", outType: "uni", cte: false,
     f: {}
   };
   FILTERS.forEach(d => {
@@ -461,44 +465,44 @@ pre.sql .cm { color: var(--code-cm); }
   }
 
   // ---------- SQL ----------
-  function baseSQL(t) {
+  // per input type: the joins (in order) and, for each base column, its expression and the joins it needs
+  function baseSpec(t) {
     const i = "i.input_id";
-    if (t === "uni") return `    select distinct
-        ${i}                         as uni_user_id,
-        uo.user_id::string           as uw_user_id,
-        up.hash_value::string        as hash_value,
-        mf.id::string                as mf_user_id
-    from input_ids i
-    left join ${T.uo} uo on uo.external_user_id::string = ${i}
-    left join ${T.up} up on up.userid::string = ${i}
-    left join ${T.mf} mf on mf.external_user_id::string = uo.user_id::string`;
-    if (t === "uw") return `    select distinct
-        uo.external_user_id::string  as uni_user_id,
-        ${i}                         as uw_user_id,
-        up.hash_value::string        as hash_value,
-        mf.id::string                as mf_user_id
-    from input_ids i
-    left join ${T.uo} uo on uo.user_id::string = ${i} and ${ACTIVE_UO}
-    left join ${T.up} up on up.userid::string = uo.external_user_id::string
-    left join ${T.mf} mf on mf.external_user_id::string = ${i}`;
-    if (t === "hash") return `    select distinct
-        up.userid::string            as uni_user_id,
-        uo.user_id::string           as uw_user_id,
-        ${i}                         as hash_value,
-        mf.id::string                as mf_user_id
-    from input_ids i
-    left join ${T.up} up on up.hash_value::string = ${i}
-    left join ${T.uo} uo on uo.external_user_id::string = up.userid::string
-    left join ${T.mf} mf on mf.external_user_id::string = uo.user_id::string`;
-    return `    select distinct
-        uo.external_user_id::string  as uni_user_id,
-        mf.external_user_id::string  as uw_user_id,
-        up.hash_value::string        as hash_value,
-        ${i}                         as mf_user_id
-    from input_ids i
-    left join ${T.mf} mf on mf.id::string = ${i}
-    left join ${T.uo} uo on uo.user_id::string = mf.external_user_id::string and ${ACTIVE_UO}
-    left join ${T.up} up on up.userid::string = uo.external_user_id::string`;
+    if (t === "uni") return {
+      joins: { uo: `left join ${T.uo} uo on uo.external_user_id::string = ${i}`,
+               up: `left join ${T.up} up on up.userid::string = ${i}`,
+               mf: `left join ${T.mf} mf on mf.external_user_id::string = uo.user_id::string` },
+      cols: { uni_user_id: [i, []], uw_user_id: ["uo.user_id::string", ["uo"]],
+              hash_value: ["up.hash_value::string", ["up"]], mf_user_id: ["mf.id::string", ["uo", "mf"]] } };
+    if (t === "uw") return {
+      joins: { uo: `left join ${T.uo} uo on uo.user_id::string = ${i} and ${ACTIVE_UO}`,
+               up: `left join ${T.up} up on up.userid::string = uo.external_user_id::string`,
+               mf: `left join ${T.mf} mf on mf.external_user_id::string = ${i}` },
+      cols: { uni_user_id: ["uo.external_user_id::string", ["uo"]], uw_user_id: [i, []],
+              hash_value: ["up.hash_value::string", ["uo", "up"]], mf_user_id: ["mf.id::string", ["mf"]] } };
+    if (t === "hash") return {
+      joins: { up: `left join ${T.up} up on up.hash_value::string = ${i}`,
+               uo: `left join ${T.uo} uo on uo.external_user_id::string = up.userid::string`,
+               mf: `left join ${T.mf} mf on mf.external_user_id::string = uo.user_id::string` },
+      cols: { uni_user_id: ["up.userid::string", ["up"]], uw_user_id: ["uo.user_id::string", ["up", "uo"]],
+              hash_value: [i, []], mf_user_id: ["mf.id::string", ["up", "uo", "mf"]] } };
+    return {
+      joins: { mf: `left join ${T.mf} mf on mf.id::string = ${i}`,
+               uo: `left join ${T.uo} uo on uo.user_id::string = mf.external_user_id::string and ${ACTIVE_UO}`,
+               up: `left join ${T.up} up on up.userid::string = uo.external_user_id::string` },
+      cols: { uni_user_id: ["uo.external_user_id::string", ["mf", "uo"]], uw_user_id: ["mf.external_user_id::string", ["mf"]],
+              hash_value: ["up.hash_value::string", ["mf", "uo", "up"]], mf_user_id: [i, []] } };
+  }
+
+  // needed = list of base columns to keep (null = all four)
+  function baseSQL(t, needed) {
+    const spec = baseSpec(t);
+    const cols = Object.keys(spec.cols).filter(c => !needed || needed.includes(c));
+    const joinsNeeded = new Set();
+    cols.forEach(c => spec.cols[c][1].forEach(j => joinsNeeded.add(j)));
+    const sel = cols.map((c, k) => "        " + spec.cols[c][0].padEnd(29) + "as " + c + (k < cols.length - 1 ? "," : "")).join("\n");
+    const joins = Object.keys(spec.joins).filter(j => joinsNeeded.has(j)).map(j => "\n    " + spec.joins[j]).join("");
+    return `    select distinct\n${sel}\n    from input_ids i${joins}`;
   }
 
   function buildSQL() {
@@ -518,6 +522,13 @@ pre.sql .cm { color: var(--code-cm); }
       conds.push(`  -- ${s.should ? "include" : "exclude"}: ${d.title}\n  and ${lhs} (\n    ${r.sql}\n  )`);
     });
 
+    const cte = state.cte && state.inType === state.outType;
+    let needed = null;
+    if (cte) {
+      needed = [out];
+      FILTERS.forEach(d => { const s = state.f[d.id]; if (s.on && !d.sub(s).error && !needed.includes(d.key)) needed.push(d.key); });
+    }
+
     const idList = state.ids.map(x => x.replace(/'/g, "''").replace(/,/g, "")).join(",");
     const header = [
       `-- User List Query Builder`,
@@ -532,14 +543,14 @@ with input_ids as (
 ),
 
 base as (
-${baseSQL(state.inType)}
+${baseSQL(state.inType, needed)}
 )
 
 select distinct b.${out}
 from base b
 where b.${out} is not null
 ${conds.join("\n")}
-order by 1;`;
+order by 1${cte ? "" : ";"}`;
     return { sql, active, notes };
   }
 
@@ -556,6 +567,7 @@ order by 1;`;
   function render() {
     const { sql, active } = buildSQL();
     lastSQL = sql;
+    $("cteRow").hidden = state.inType !== state.outType;
     $("sql").innerHTML = highlight(sql);
     $("summary").innerHTML = `<b>${state.ids.length.toLocaleString()}</b> ${esc(TYPES[state.inType].label)} in · <b>${active}</b> filter${active === 1 ? "" : "s"} on · returns <b>${esc(TYPES[state.outType].label)}</b>` +
       (state.example ? ` · <span class="badge">Example data</span>` : "");
@@ -600,6 +612,7 @@ order by 1;`;
   });
   $("inType").addEventListener("change", e => { state.inType = e.target.value; render(); });
   $("outType").addEventListener("change", e => { state.outType = e.target.value; render(); });
+  $("cteMode").addEventListener("change", e => { state.cte = e.target.checked; render(); });
 
   const fwrap = $("filters");
   fwrap.addEventListener("click", e => {
