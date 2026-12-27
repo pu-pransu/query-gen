@@ -203,6 +203,11 @@ pre.sql .cm { color: var(--code-cm); }
             <select id="outType"></select>
           </div>
         </div>
+        <div id="commsRow" style="margin-top:10px">
+          <label class="chip" for="sendEmail"><input type="checkbox" id="sendEmail"> Send email</label>
+          <label class="chip" for="sendWa"><input type="checkbox" id="sendWa"> Send WhatsApp</label>
+          <p class="stats" id="commsNote" style="margin:6px 0 0">Wraps the query as CTE <code>a</code> and returns pu_user_id with send_email / send_whatsapp flags. Only when the output is uni_user_id / pu_user_id.</p>
+        </div>
         <div id="cteRow" hidden style="margin-top:10px">
           <label class="chip" for="cteMode"><input type="checkbox" id="cteMode"> Use inside a CTE</label>
           <p class="stats" style="margin:6px 0 0">Drops the trailing semicolon and the joins the query doesn't need. Shown when the input and output ID are the same.</p>
@@ -314,7 +319,7 @@ pre.sql .cm { color: var(--code-cm); }
   const state = {
     sources: [], ids: [], raw: 0, blanks: 0,
     example: true,
-    inType: "uni", outType: "uni", cte: false,
+    inType: "uni", outType: "uni", cte: false, email: false, wa: false,
     f: {}
   };
   FILTERS.forEach(d => {
@@ -551,6 +556,17 @@ from base b
 where b.${out} is not null
 ${conds.join("\n")}
 order by 1${cte ? "" : ";"}`;
+    if (state.outType === "uni" && (state.email || state.wa)) {
+      const inner = sql.replace(/;$/, "");
+      const wrapped = `with a as (${inner})
+
+select uni_user_id as "pu_user_id",
+${state.email} as "send_email",
+${state.wa} as "send_whatsapp"
+
+from a${cte ? "" : " ;"}`;
+      return { sql: wrapped, active, notes };
+    }
     return { sql, active, notes };
   }
 
@@ -568,6 +584,9 @@ order by 1${cte ? "" : ";"}`;
     const { sql, active } = buildSQL();
     lastSQL = sql;
     $("cteRow").hidden = state.inType !== state.outType;
+    const commsOk = state.outType === "uni";
+    $("sendEmail").disabled = !commsOk; $("sendWa").disabled = !commsOk;
+    $("commsRow").style.opacity = commsOk ? "" : "0.5";
     $("sql").innerHTML = highlight(sql);
     $("summary").innerHTML = `<b>${state.ids.length.toLocaleString()}</b> ${esc(TYPES[state.inType].label)} in · <b>${active}</b> filter${active === 1 ? "" : "s"} on · returns <b>${esc(TYPES[state.outType].label)}</b>` +
       (state.example ? ` · <span class="badge">Example data</span>` : "");
@@ -613,6 +632,8 @@ order by 1${cte ? "" : ";"}`;
   $("inType").addEventListener("change", e => { state.inType = e.target.value; render(); });
   $("outType").addEventListener("change", e => { state.outType = e.target.value; render(); });
   $("cteMode").addEventListener("change", e => { state.cte = e.target.checked; render(); });
+  $("sendEmail").addEventListener("change", e => { state.email = e.target.checked; render(); });
+  $("sendWa").addEventListener("change", e => { state.wa = e.target.checked; render(); });
 
   const fwrap = $("filters");
   fwrap.addEventListener("click", e => {
